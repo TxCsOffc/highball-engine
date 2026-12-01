@@ -1,0 +1,80 @@
+diff --git a/dlls/opengl32/wgl.c b/dlls/opengl32/wgl.c
+index 63aa6d3..9c1f37b 100644
+--- a/dlls/opengl32/wgl.c
++++ b/dlls/opengl32/wgl.c
+@@ -2329,6 +2329,49 @@ int WINAPI wglGetLayerPaletteEntries( HDC hdc, int plane, int start, int count,
+     return 0;
+ }
+ 
++/* GL_ARB_ES2_compatibility's calls. macOS lists that extension only in 4.1 core contexts, but
++ * programs written against OpenGL ES 2 call these in a legacy (2.1) context too, which every
++ * Windows driver allows. The depth calls go through the double precision core ones. */
++static void WINAPI compat_glClearDepthf( GLfloat d )
++{
++    glClearDepth( d );
++}
++
++static void WINAPI compat_glDepthRangef( GLfloat n, GLfloat f )
++{
++    glDepthRange( n, f );
++}
++
++/* What desktop drivers answer: IEEE single precision floats and 32-bit integers. */
++static void WINAPI compat_glGetShaderPrecisionFormat( GLenum shadertype, GLenum precisiontype, GLint *range, GLint *precision )
++{
++    switch (precisiontype)
++    {
++    case GL_LOW_FLOAT:
++    case GL_MEDIUM_FLOAT:
++    case GL_HIGH_FLOAT:
++        range[0] = range[1] = 127;
++        *precision = 23;
++        break;
++    case GL_LOW_INT:
++    case GL_MEDIUM_INT:
++    case GL_HIGH_INT:
++        range[0] = 31;
++        range[1] = 30;
++        *precision = 0;
++        break;
++    }
++}
++
++static void WINAPI compat_glReleaseShaderCompiler(void)
++{
++}
++
++/* No binary formats are listed without the extension, so there is nothing to load. */
++static void WINAPI compat_glShaderBinary( GLsizei count, const GLuint *shaders, GLenum binaryformat, const void *binary, GLsizei length )
++{
++}
++
+ /***********************************************************************
+  *		wglGetProcAddress (OPENGL32.@)
+  */
+@@ -2359,6 +2402,25 @@ PROC WINAPI wglGetProcAddress( LPCSTR name )
+     for (ext = func->extensions; *ext != GL_EXTENSION_COUNT; ext++)
+         if (ctx->base.extensions[*ext]) return func->func;
+ 
++    {
++        static const struct { const char *name; PROC func; } emulated[] =
++        {
++            { "glClearDepthf", (PROC)compat_glClearDepthf },  /* needed by Paperback: The Game (Loom) */
++            { "glDepthRangef", (PROC)compat_glDepthRangef },
++            { "glGetShaderPrecisionFormat", (PROC)compat_glGetShaderPrecisionFormat },
++            { "glReleaseShaderCompiler", (PROC)compat_glReleaseShaderCompiler },
++            { "glShaderBinary", (PROC)compat_glShaderBinary },
++        };
++        unsigned int i;
++
++        for (i = 0; i < ARRAY_SIZE(emulated); i++)
++        {
++            if (strcmp( name, emulated[i].name )) continue;
++            WARN( "Extensions required for %s not supported, emulating it\n", name );
++            return emulated[i].func;
++        }
++    }
++
+     WARN( "Extensions required for %s not supported\n", name );
+     return NULL;
+ }

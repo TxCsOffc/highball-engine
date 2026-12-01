@@ -1,31 +1,17 @@
-ntdll: Notify ARM64EC about executable sections in directly mapped images.
-
-SEC_IMAGE mappings made outside LoadLibrary bypass the loader-only image
-callback. Their executable pages were therefore absent from FEX's intervals:
-a direct call faulted until a redundant VirtualProtect registered the page.
-
-Report the actual committed region protections for mappings that do not use
-the loader callback. A SEC_IMAGE map's requested protection does not describe
-its PE section protections. Keep the loader's existing image callback intact.
-Both NtMapViewOfSection variants share this helper.
-
-Regression: tests/x64-fidelity/imagemap.c plus imagequery-helper.dll.
-M4 clean FEX0030: 3/1 before, 4/0 after, normal/full modes; x64 Wine 4/0.
-Native Windows references and FH6 gameplay verification remain pending.
-
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 88c4562..6733359 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
-@@ -823,19 +823,35 @@
+@@ -832,19 +832,35 @@ static void notify_map_view_of_section( HANDLE handle, void *addr, SIZE_T size,
      NTSTATUS status;
  
      if (!pNotifyMapViewOfSection && !pNotifyMemoryProtect) return;
 -    if (NtQuerySection( handle, SectionImageInformation, &info, sizeof(info), NULL ))
--    {
--        /* Data-section mappings can also contain x64 code. They do not receive
--         * image notifications; report their protection to the emulator. */
 +    if (NtQuerySection( handle, SectionImageInformation, &info, sizeof(info), NULL ) ||
 +        !NtCurrentTeb()->Tib.ArbitraryUserPointer)
-+    {
+     {
+-        /* Data-section mappings can also contain x64 code. They do not receive
+-         * image notifications; report their protection to the emulator. */
 +        /* Direct image mappings do not pass through the loader's image callback.
 +         * Image protections come from the PE sections, not the map argument. */
          if (pNotifyMemoryProtect)

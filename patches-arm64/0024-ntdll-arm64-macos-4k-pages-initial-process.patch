@@ -1,6 +1,8 @@
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 1f2ce27..7a38788 100644
 --- a/dlls/ntdll/unix/loader.c
 +++ b/dlls/ntdll/unix/loader.c
-@@ -1986,6 +1986,12 @@
+@@ -2009,6 +2009,12 @@ static int pre_exec(void)
          setenv( "DYLD_LIBRARY_PATH", path, 1 );
          return 1;
      }

@@ -1,19 +1,8 @@
-From 83083bae3c8d8b08af61f332c9fca95a234be388 Mon Sep 17 00:00:00 2001
-From: Gauthier Piarrette <gauthierpiarrette@gmail.com>
-Date: Sun, 11 Oct 2026 08:06:13 +0200
-Subject: [PATCH 1/4] ntdll: build the ARM64 ID registers from the macOS
- feature sysctls
-
-FEX reads the host's ID_AA64* registers from the registry values ntdll fills (CP 40xx) to decide which x86 extensions it can implement: AES-NI, PCLMULQDQ, SHA-NI, CRC32 and others need the matching ARMv8 features. On macOS, reading ID registers from user space traps, so get_core_id_regs_arm64 returned nothing and FEX disabled every one of them although the M1 and later have them all. Build the registers field by field from hw.optional.arm.FEAT_* as the Arm ARM defines them. CTR_EL0 is not published and stays out.
----
- dlls/ntdll/unix/system.c | 79 ++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 79 insertions(+)
-
 diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
-index aaae9a2..c0b62cb 100644
+index 83084b8..362e474 100644
 --- a/dlls/ntdll/unix/system.c
 +++ b/dlls/ntdll/unix/system.c
-@@ -2101,6 +2101,85 @@ static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs
+@@ -2121,6 +2121,85 @@ static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs
      return regidx;
  }
  
@@ -99,6 +88,3 @@ index aaae9a2..c0b62cb 100644
  #else
  
  static DWORD get_core_id_regs_arm64( struct smbios_wine_id_reg_value_arm64 *regs,
--- 
-2.50.1 (Apple Git-155)
-

@@ -1,10 +1,11 @@
---- a/dlls/ntdll/unix/loader.c	2026-10-10 02:20:45
-+++ b/dlls/ntdll/unix/loader.c	2026-10-10 02:20:46
-@@ -435,9 +435,32 @@
-     return ret;
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 4f0a5e4..1f2ce27 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -453,8 +453,31 @@ char *get_alternate_wineloader( WORD machine )
  }
  
-+
+ 
 +#if defined(__APPLE__) && defined(__aarch64__)
 +/* Highball: macOS 26 lets an entitled loader run with 4 KB pages (posix_spawnattr_set_4k_page_size_np, the
 + * com.apple.developer.cross-architecture-support entitlement). Windows code assumes 4 KB protection granularity
@@ -14,7 +15,7 @@
 +{
 +    posix_spawnattr_t attr;
 +    int ret;
- 
++
 +    if (getenv( "HB_NO_4K_PAGES" ) || !posix_spawnattr_set_4k_page_size_np) return;
 +    posix_spawnattr_init( &attr );
 +    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC | _POSIX_SPAWN_DISABLE_ASLR );

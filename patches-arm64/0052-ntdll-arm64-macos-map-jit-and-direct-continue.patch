@@ -1,30 +1,8 @@
-From: Gauthier Piarrette <gauthierpiarrette@gmail.com>
-Date: Sat, 31 Oct 2026 12:00:00 +0100
-Subject: [PATCH] ntdll: arm64 macOS: MAP_JIT for the emulator's code buffers and a
- direct continue into emulated code (opt-in)
-
-A copy-protected game that rewrites its code around every trap (Forza Horizon 6, some 15,000 exceptions a second)
-spends its time in two places outside the emulator's own work.
-
-HB_FEX_MAPJIT=1: the emulator's code buffers (allocations with MEM_EXTENDED_PARAMETER_EC_CODE and
-PAGE_EXECUTE_READWRITE) are mapped MAP_JIT and stay read-write-execute, and the emulator flips its own thread between
-writing and executing through ThreadHbJitWrite (NtSetInformationThread class 0x7fe, pthread_jit_write_protect_np).
-Without it every write to a translated page takes the W^X dance of patch HB_JIT: two host faults per translation.
-
-HB_DIRECT_CONTINUE=1: a syscall that continues emulated code (NtContinue from an x64 exception handler) restored its
-context through raise(SIGUSR2). The emulator reloads every register from the context its dispatcher finds on the stack,
-so the switch needs only the stack pointer, the entry point and the floating-point control registers. A frame whose
-emulation bit is set but whose target is native code with x16 == pc and x17 == sp is a plain return into a native thunk,
-which the fast path restores itself.
-
-Both are off unless the variable is set. Measured with FEX patch 0033 on a base M4, macOS 27.0: Forza Horizon 6 went from
-a stall of about 100 ms every 1.1 s to none over 80 ms in free roam (2026-10-31).
----
 diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
-index d1ee3de..a9a9b70 100644
+index 5f38185..ca5b848 100644
 --- a/dlls/ntdll/unix/signal_arm64.c
 +++ b/dlls/ntdll/unix/signal_arm64.c
-@@ -1766,9 +1766,59 @@ void signal_init_process( TEB *teb )
+@@ -1878,12 +1878,63 @@ void signal_init_process( TEB *teb )
  /***********************************************************************
   *           syscall_dispatcher_return_slowpath
   */
@@ -35,15 +13,16 @@ index d1ee3de..a9a9b70 100644
 + * register from the context the dispatcher finds on its stack, so the switch needs only the stack pointer, the
 + * entry point and the floating-point control registers: made here directly, without the signal round trip
 + * (a copy-protected game continues this way some 15,000 times a second). */
-+extern void hb_enter_emulation_dispatcher( void *sp, void *pc, ULONG_PTR fpcr, ULONG_PTR fpsr );
++extern void hb_enter_emulation_dispatcher( void *sp, void *pc, ULONG_PTR fpcr, ULONG_PTR fpsr, TEB *teb );
 +__ASM_GLOBAL_FUNC( hb_enter_emulation_dispatcher,
 +                   "msr fpcr, x2\n\t"
 +                   "msr fpsr, x3\n\t"
++                   "mov x18, x4\n\t"
 +                   "mov sp, x0\n\t"
 +                   "br x1" )
 +
 +static BOOL hb_direct_continue_enabled(void)
- {
++{
 +    static int enabled = -1;
 +    if (enabled < 0)
 +    {
@@ -54,10 +33,11 @@ index d1ee3de..a9a9b70 100644
 +}
 +#endif
 +
-+/* Returns its argument (the syscall's x0) when the dispatcher's fast path can finish the return itself. */
++/* Returns its argument (the syscall's x0) when the dispatcher's fast path can finish the return itself.
++ * Called with the custom x18 ABI already enabled by __wine_syscall_dispatcher_return (macOS). */
 +ULONG_PTR syscall_dispatcher_return_slowpath( ULONG_PTR x0 )
-+{
-+#ifdef __APPLE__
+ {
+ #ifdef __APPLE__
 +    struct thread_data *data = get_thread_data();
 +    struct syscall_frame *frame = get_syscall_frame( data );
 +
@@ -77,16 +57,18 @@ index d1ee3de..a9a9b70 100644
 +        user_context->ContextFlags = CONTEXT_FULL;
 +        NtGetContextThread( GetCurrentThread(), user_context );
 +        x64_debug_to_emulator( data, user_context );
-+        hb_enter_emulation_dispatcher( user_context, pKiUserEmulationDispatcher, frame->fpcr, frame->fpsr );
++        /* the x18 ABI stays enabled: PE code runs next, with x18 = TEB */
++        hb_enter_emulation_dispatcher( user_context, pKiUserEmulationDispatcher, frame->fpcr, frame->fpsr, data->teb );
 +    }
-+#endif
+     os_set_custom_x18_abi_enabled( false );
+ #endif
      raise( SIGUSR2 );
 +    return x0;
  }
  
  /***********************************************************************
-@@ -1963,14 +2013,16 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
-                    __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") ":\n\t"
+@@ -2099,14 +2150,16 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+ #endif
                     "ldr w16, [sp, #0x10c]\n\t"  /* frame->restore_flags */
                     "tbz x16, #16, 1f\n\t"       /* RESTORE_FLAGS_EMULATION */
 -                   "bl " __ASM_NAME("syscall_dispatcher_return_slowpath") "\n"
@@ -105,10 +87,10 @@ index d1ee3de..a9a9b70 100644
                     "ldp x2, x3, [sp, #0x10]\n\t"
                     "ldp x4, x5, [sp, #0x20]\n\t"
 diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
-index b06ea92..8461482 100644
+index 23e2263..63c83c0 100644
 --- a/dlls/ntdll/unix/thread.c
 +++ b/dlls/ntdll/unix/thread.c
-@@ -2649,6 +2649,16 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
+@@ -2691,6 +2691,16 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
          return status;
      }
  
@@ -126,17 +108,20 @@ index b06ea92..8461482 100644
      {
          const THREAD_NAME_INFORMATION *info = data;
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 2fe3ef2..bbcd4b2 100644
+index fbd0aa0..7b4c6b4 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -274,6 +274,45 @@ static inline BOOL use_aslr(void)
-  * Code inside PE images stays read-execute; a mixed 16K page flips the same way. */
- #define HB_JIT 1
- #include <pthread.h>
+@@ -294,6 +294,50 @@ static inline BOOL is_write_exec_fault( const void *addr, BYTE vprot )
+ }
+ 
+ /* mmap() anonymous memory at a fixed address */
++#if defined(__APPLE__) && defined(__aarch64__)
 +/* Highball (2026-10-31, HB_FEX_MAPJIT=1): the emulator's own code buffers (allocations carrying
 + * MEM_EXTENDED_PARAMETER_EC_CODE with PAGE_EXECUTE_READWRITE) are mapped MAP_JIT and kept read-write-execute;
 + * the emulator flips its own thread between writing and executing with ThreadHbJitWrite
-+ * (NtSetInformationThread), so no page ever flips here. Everything else keeps the W^X dance below. */
++ * (NtSetInformationThread), so no page ever flips here. Everything else gets Wine's own W^X handling
++ * (write_exec_disallowed, is_write_exec_fault). */
++#define HB_MAPJIT 1
 +#define VPROT_HB_MAPJIT      0x2000  /* an emulator code buffer that wants MAP_JIT */
 +#define VPROT_HB_MAPJIT_DONE 0x4000  /* and is mapped so */
 +static int hb_mapjit_request;   /* the allocation being mapped wants MAP_JIT (under virtual_mutex) */
@@ -172,25 +157,34 @@ index 2fe3ef2..bbcd4b2 100644
 +        ERR( "could not map %p-%p back: %s\n", base, (char *)base + size, strerror(errno) );
 +    return -1;
 +}
- struct jit_range { char *base; size_t size; };
- static struct jit_range jit_ranges[2048];
- static unsigned int jit_count;
-@@ -2090,6 +2129,11 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
-     if ((unix_prot & PROT_EXEC) && (unix_prot & PROT_WRITE))
-     {
-         struct file_view *view = find_view( base, 0 );
++#endif
++
+ void *anon_mmap_fixed( void *start, size_t size, int prot, int flags )
+ {
+     assert( !((UINT_PTR)start & host_page_mask) );
+@@ -1773,6 +1817,17 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image
+  */
+ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
+ {
++#ifdef HB_MAPJIT
++    if ((unix_prot & PROT_EXEC) && (unix_prot & PROT_WRITE))
++    {
++        struct file_view *view = find_view( base, 0 );
 +        if (view && (view->protect & VPROT_HB_MAPJIT))
 +        {
 +            if (view->protect & VPROT_HB_MAPJIT_DONE) return mprotect( base, size, unix_prot ); /* MAP_JIT: RWX is real */
 +            if (!hb_remap_jit( view )) return 0;                                                /* fresh view: now MAP_JIT, RWX */
 +        }
-         if (view && (view->protect & SEC_IMAGE)) unix_prot &= ~PROT_WRITE;  /* image code: read-execute, writes flip the page */
-         else if (is_jit_addr( base )) return 0;                              /* already a W^X range, keep its current state */
-         else return make_jit_range( base, size );
-@@ -4857,6 +4901,18 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++    }
++#endif
+     if (write_exec_disallowed && (unix_prot & PROT_WRITE))
+         return mprotect( base, size, unix_prot & ~PROT_EXEC );
+ 
+@@ -4621,6 +4676,21 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
      vprot = get_host_page_vprot( page );
  
- #ifdef HB_JIT
++#ifdef HB_MAPJIT
 +    if (hb_mapjit_enabled())
 +    {
 +        struct file_view *view = find_view( addr, 0 );
@@ -203,10 +197,12 @@ index 2fe3ef2..bbcd4b2 100644
 +            return STATUS_ACCESS_VIOLATION;
 +        }
 +    }
-     if (!(vprot & VPROT_GUARD) && is_jit_addr( addr ) &&
-         (err == EXCEPTION_WRITE_FAULT || err == EXCEPTION_EXECUTE_FAULT))
-     {
-@@ -5407,8 +5463,20 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++#endif
++
+ #if defined(__APPLE__) && defined(__x86_64__)
+     /* Rosetta on Apple Silicon misreports certain write faults as read faults. */
+     if (err == EXCEPTION_READ_FAULT && (get_unix_prot( vprot ) & PROT_READ))
+@@ -5142,8 +5212,20 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
  
              if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
              else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
@@ -214,13 +210,13 @@ index 2fe3ef2..bbcd4b2 100644
 -                                       align ? align - 1 : granularity_mask, TRUE );
 +            else
 +            {
-+#ifdef HB_JIT
++#ifdef HB_MAPJIT
 +                hb_mapjit_request = hb_mapjit_enabled() && (attributes & MEM_EXTENDED_PARAMETER_EC_CODE) &&
 +                                    (vprot & VPROT_EXEC) && (vprot & VPROT_WRITE) && (type & MEM_COMMIT);
 +#endif
 +                status = map_view_ex( &view, base, size, type, vprot, limit_low, limit_high,
 +                                      align ? align - 1 : granularity_mask, TRUE );
-+#ifdef HB_JIT
++#ifdef HB_MAPJIT
 +                /* the view is mapped without execute; the protection pass below remaps it MAP_JIT (hb_remap_jit) */
 +                if (status == STATUS_SUCCESS && hb_mapjit_request) view->protect |= VPROT_HB_MAPJIT;
 +                hb_mapjit_request = 0;

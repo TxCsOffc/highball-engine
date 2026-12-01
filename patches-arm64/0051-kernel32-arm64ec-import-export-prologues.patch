@@ -1,38 +1,8 @@
-Subject: [PATCH] kernel32: give ARM64EC imported exports x64 entry prologues
-
-ARM64EC import exports delegated to lld start with a bare indirect jump.
-The equivalent x64 Wine exports have an eight-byte hotpatch prologue.
-Provide x64 entry points for kernel32's imported ARM64EC functions, with
-the same no-op prologue and the same IAT destination. Other architectures
-and non-imported exports retain their existing handling.
-
-The forwarder list is selected from the Wine 11.18 ARM64EC spec. The code
-adds no DLL or runtime dependency. Existing syscall/context/memory/fiber
-checks pass, and a prototype reached FH6's title, Xbox sign-in, main menu
-and shader optimization on M4. One prototype repeat stalled during
-saved-account loading; the reproducible patch build subsequently loaded
-the cached account, cloud save and main menu. Gameplay, a complete repeat
-and same-build control remain pending; this is not a compatibility claim.
-
-Related report: https://bugs.winehq.org/show_bug.cgi?id=60463
-
-diff --git a/tools/winebuild/spec32.c b/tools/winebuild/spec32.c
---- a/tools/winebuild/spec32.c
-+++ b/tools/winebuild/spec32.c
-@@ -425,6 +425,9 @@
-             if (!odp) continue;
-             if (odp->flags & FLAG_FORWARD)
-                 symbol = odp->link_name;
-+            else if ((odp->flags & FLAG_IMPORT) && odp->name && odp->type != TYPE_EXTERN &&
-+                     (!strcmp( spec->file_name, "KERNEL32.dll" ) || !strcmp( spec->file_name, "kernel32.dll" )))
-+                symbol = strmake( "__wine_spec_imp_%s", odp->name );
-             else if (odp->flags & FLAG_EXT_LINK)
-                 symbol = strmake( "%s_%s", asm_name("__wine_spec_ext_link"), odp->link_name );
-             else
 diff --git a/dlls/kernel32/Makefile.in b/dlls/kernel32/Makefile.in
+index bd42e28..1105545 100644
 --- a/dlls/kernel32/Makefile.in
 +++ b/dlls/kernel32/Makefile.in
-@@ -15,6 +15,7 @@
+@@ -13,6 +13,7 @@ SOURCES = \
  	debugger.c \
  	file.c \
  	heap.c \
@@ -42,6 +12,7 @@ diff --git a/dlls/kernel32/Makefile.in b/dlls/kernel32/Makefile.in
  	lzexpand.c \
 diff --git a/dlls/kernel32/import_thunks_x64.c b/dlls/kernel32/import_thunks_x64.c
 new file mode 100644
+index 0000000..27d411c
 --- /dev/null
 +++ b/dlls/kernel32/import_thunks_x64.c
 @@ -0,0 +1,814 @@
@@ -859,3 +830,17 @@ new file mode 100644
 +#undef IMPORT_ENTRY
 +#undef IMPORT_ALIAS
 +#endif
+diff --git a/tools/winebuild/spec32.c b/tools/winebuild/spec32.c
+index a9e547b..92a48f6 100644
+--- a/tools/winebuild/spec32.c
++++ b/tools/winebuild/spec32.c
+@@ -438,6 +438,9 @@ void output_exports( DLLSPEC *spec )
+             if (!odp) continue;
+             if (odp->flags & FLAG_FORWARD)
+                 symbol = odp->link_name;
++            else if ((odp->flags & FLAG_IMPORT) && odp->name && odp->type != TYPE_EXTERN &&
++                     (!strcmp( spec->file_name, "KERNEL32.dll" ) || !strcmp( spec->file_name, "kernel32.dll" )))
++                symbol = strmake( "__wine_spec_imp_%s", odp->name );
+             else if (odp->flags & FLAG_EXT_LINK)
+                 symbol = strmake( "%s_%s", asm_name("__wine_spec_ext_link"), odp->link_name );
+             else

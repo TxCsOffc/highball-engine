@@ -1,28 +1,5 @@
-From 5061e1dee41f58eb6b98edf05ff4d04ef5f7e431 Mon Sep 17 00:00:00 2001
-From: Gauthier Piarrette <gauthierpiarrette@gmail.com>
-Date: Sun, 11 Oct 2026 17:02:32 +0200
-Subject: [PATCH] unixlib.h: find a host library next to Wine on macOS
- (MoltenVK, FreeType, GnuTLS, SDL)
-
-A child process of a Windows program starts without the DYLD variables its parent had, and ~/lib is not on dyld's
-default fallback path, so a library Wine opens by its leaf name (SONAME_*) was missing there: no Vulkan in a game a
-launcher started, no text in an x64 program's child, no TLS, no SDL controllers. dlopen_host_lib, in unixlib.h for
-every Unix module, also looks two directories above the calling module (lib/wine/<arch>-unix/x.so -> lib/<name>),
-where the arm64 engine ships those libraries. Used for Vulkan and FreeType (win32u), FreeType (dwrite), GnuTLS
-(crypt32, secur32) and SDL (winebus). First made on an M4 (macOS 27.0, 2026-10-09) for Vulkan and FreeType: Vulkan in
-a child process, text in an x64 program under FEX and Steam's web helper, with no DYLD variable and no symlinks.
----
- dlls/crypt32/unixlib.c         |  2 +-
- dlls/dwrite/freetype.c         |  2 +-
- dlls/secur32/schannel_gnutls.c |  2 +-
- dlls/win32u/freetype.c         |  2 +-
- dlls/win32u/vulkan.c           |  2 +-
- dlls/winebus.sys/bus_sdl.c     |  2 +-
- include/wine/unixlib.h         | 28 ++++++++++++++++++++++++++++
- 7 files changed, 34 insertions(+), 6 deletions(-)
-
 diff --git a/dlls/crypt32/unixlib.c b/dlls/crypt32/unixlib.c
-index 4b9f0da..a5d4fbd 100644
+index fb3d22e..982f26a 100644
 --- a/dlls/crypt32/unixlib.c
 +++ b/dlls/crypt32/unixlib.c
 @@ -108,7 +108,7 @@ static NTSTATUS process_attach( void *args )
@@ -61,7 +38,7 @@ index 83b9f8f..4f1de0a 100644
      {
          ERR_(winediag)("Failed to load libgnutls, secure connections will not be available.\n");
 diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
-index 832043a..4940fbb 100644
+index ce89912..aa6b359 100644
 --- a/dlls/win32u/freetype.c
 +++ b/dlls/win32u/freetype.c
 @@ -1454,7 +1454,7 @@ static void load_mac_fonts(void)
@@ -74,10 +51,10 @@ index 832043a..4940fbb 100644
          WINE_MESSAGE(
        "Wine cannot find the FreeType font library.  To enable Wine to\n"
 diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
-index 261c10c..4792631 100644
+index 045a53a..3a23d84 100644
 --- a/dlls/win32u/vulkan.c
 +++ b/dlls/win32u/vulkan.c
-@@ -3067,7 +3067,7 @@ static void vulkan_init_once(void)
+@@ -3151,7 +3151,7 @@ static void vulkan_init_once(void)
      VkResult res;
  
  #ifdef SONAME_LIBVULKAN
@@ -87,10 +64,10 @@ index 261c10c..4792631 100644
  #else
      ERR( "Wine was built without Vulkan support.\n" );
 diff --git a/dlls/winebus.sys/bus_sdl.c b/dlls/winebus.sys/bus_sdl.c
-index 8e343b9..2c96abc 100644
+index 9225efb..e118c3f 100644
 --- a/dlls/winebus.sys/bus_sdl.c
 +++ b/dlls/winebus.sys/bus_sdl.c
-@@ -1081,7 +1081,7 @@ NTSTATUS sdl_bus_init(void *args)
+@@ -1082,7 +1082,7 @@ NTSTATUS sdl_bus_init(void *args)
  
      options = (struct bus_options *)args;
  
@@ -100,10 +77,10 @@ index 8e343b9..2c96abc 100644
          WARN("could not load %s\n", SONAME_LIBSDL2);
          return STATUS_UNSUCCESSFUL;
 diff --git a/include/wine/unixlib.h b/include/wine/unixlib.h
-index a4b9d36..5411887 100644
+index 5c77d0c..524b885 100644
 --- a/include/wine/unixlib.h
 +++ b/include/wine/unixlib.h
-@@ -50,6 +50,11 @@ NTSYSAPI NTSTATUS ntdll_get_unix_file_name( const WCHAR *dos, char **unix_name,
+@@ -51,6 +51,11 @@ NTSYSAPI NTSTATUS ntdll_unmount_device( int fd, char *mount_point );
  /* exception handling */
  
  #include <setjmp.h>
@@ -115,7 +92,7 @@ index a4b9d36..5411887 100644
  
  NTSYSAPI void ntdll_set_exception_jmp_buf( jmp_buf jmp );
  
-@@ -276,6 +281,32 @@ NTSYSAPI int ntdll_wcsnicmp( const WCHAR *str1, const WCHAR *str2, int n );
+@@ -277,6 +282,32 @@ NTSYSAPI int ntdll_wcsnicmp( const WCHAR *str1, const WCHAR *str2, int n );
  #define wcstol(str,e,b)    ntdll_wcstol(str,e,b)
  #define wcstoul(str,e,b)   ntdll_wcstoul(str,e,b)
  
@@ -148,6 +125,3 @@ index a4b9d36..5411887 100644
  #else /* WINE_UNIX_LIB */
  
  extern unixlib_handle_t __wine_unixlib_handle;
--- 
-2.54.0 (Apple Git-157)
-

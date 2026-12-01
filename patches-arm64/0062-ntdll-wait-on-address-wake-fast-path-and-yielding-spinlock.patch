@@ -1,6 +1,8 @@
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index f4090d5..62f87cc 100644
 --- a/dlls/ntdll/sync.c
 +++ b/dlls/ntdll/sync.c
-@@ -833,6 +833,7 @@
+@@ -830,6 +830,7 @@ struct futex_queue
  {
      struct list queue;
      LONG lock;
@@ -8,7 +10,7 @@
  };
  
  static struct futex_queue futex_queues[256];
-@@ -846,8 +847,22 @@
+@@ -843,8 +844,22 @@ static struct futex_queue *get_futex_queue( const void *addr )
  
  static void spin_lock( LONG *lock )
  {
@@ -32,7 +34,7 @@
  }
  
  static void spin_unlock( LONG *lock )
-@@ -890,6 +905,11 @@
+@@ -887,6 +902,11 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
      entry.addr = addr;
      entry.tid = GetCurrentThreadId();
  
@@ -44,7 +46,7 @@
      spin_lock( &queue->lock );
  
      /* Do the comparison inside of the spinlock, to reduce spurious wakeups. */
-@@ -897,6 +917,7 @@
+@@ -894,6 +914,7 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
      if (!compare_addr( addr, cmp, size ))
      {
          spin_unlock( &queue->lock );
@@ -52,7 +54,7 @@
          return STATUS_SUCCESS;
      }
  
-@@ -916,6 +937,7 @@
+@@ -913,6 +934,7 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
              list_remove( &entry.entry );
          spin_unlock( &queue->lock );
      }
@@ -60,7 +62,7 @@
  
      TRACE("returning %#lx\n", ret);
  
-@@ -937,6 +959,10 @@
+@@ -935,6 +957,10 @@ void WINAPI RtlWakeAddressAll( const void *addr )
  
      if (!addr) return;
  
@@ -71,7 +73,7 @@
      spin_lock( &queue->lock );
  
      if (!queue->queue.next)
-@@ -977,6 +1003,10 @@
+@@ -976,6 +1002,10 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
  
      if (!addr) return;
  

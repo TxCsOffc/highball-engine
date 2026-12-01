@@ -1,6 +1,8 @@
---- /dev/fd/11	2026-10-04 01:44:37
-+++ wine-11.18/loader/main.c	2026-10-04 01:44:36
-@@ -74,6 +74,31 @@
+diff --git a/loader/main.c b/loader/main.c
+index ca55eb1..bac0609 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -92,6 +92,31 @@ static void init_reserved_areas(void)
      }
  }
  

@@ -1,17 +1,8 @@
-ntdll: honour WINEDLLPATH_PREPEND, directories searched before the engine's own builtins.
-
-Highball puts its renderer overlays (DXMT, DXVK, D3DMetal, d9vk) in front of Wine's own
-Direct3D through WINEDLLPATH_PREPEND, the mechanism Sikarugir's engines and Apple's Game
-Porting Toolkit Wine carry. The CrossOver tree only knows WINEDLLPATH, which is searched after
-the engine's lib directory, so every overlay was silently ignored on this engine: games ran on
-wined3d over Vulkan, launchers that need DXMT failed their Direct3D 11 checks, and a render
-smoke that "passed" had never touched DXMT (2026-09-04, M1 Pro, macOS 26.6.2). This is the
-MacPorts game-porting-toolkit patch 1005-ntdll-d3dmetal-env.diff, unchanged.
-Upstream status: not upstreamable as is (Wine has WINEDLLPATH only); kept as engine data.
-
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index b981480..4f0a5e4 100644
 --- a/dlls/ntdll/unix/loader.c
 +++ b/dlls/ntdll/unix/loader.c
-@@ -596,13 +596,22 @@ static const char *get_pe_dir( WORD machine )
+@@ -295,13 +295,22 @@ static WORD get_alt_machine( WORD machine )
  static void set_dll_path(void)
  {
      char *p, *path = getenv( "WINEDLLPATH" );

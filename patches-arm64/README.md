@@ -1,6 +1,6 @@
 # Patch series, arm64 line
 
-Applied in lexical order on top of upstream Wine 11.18 (`inputs-arm64.json`) by `build-arm64.yml`. FEX runs the
+Applied in lexical order on top of upstream Wine 11.23 (`inputs-arm64.json`) by `build-arm64.yml`. FEX runs the
 x86-64 and x86 code ([`fex/`](../fex/)), vkd3d-proton and DXVK draw Direct3D 12, 11 and 10 through MoltenVK
 ([`renderers-arm64/`](../renderers-arm64/), [`moltenvk-arm64/`](../moltenvk-arm64/)). DXMT is not on this line: it
 needs the Mac driver's Metal glue that only CrossOver's tree has (`macdrv_functions`).

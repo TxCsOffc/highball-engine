@@ -1,23 +1,8 @@
-ntdll: Notify the ARM64EC emulator about non-image section protections.
-
-New executable data-section mappings were absent from FEX's executable
-intervals: VirtualQuery reported PAGE_EXECUTE_READ, but the first call
-faulted as non-executable. The map helper only reached its notification
-path during image loading, and then only for image sections.
-
-Report successful non-image mappings through the existing paired memory
-protection callbacks. Keep loader-only image notifications unchanged.
-Both NtMapViewOfSection and NtMapViewOfSectionEx use this helper. No new
-emulator export or game-specific behavior is required.
-
-Regression: tests/x64-fidelity/memtest.c, code.mapped_alias_flush.
-M4 control: 50 pass / 1 fail, execute AV on the first call.
-Patched: 51/0 in normal and full validation modes; context 546/0.
-Native Windows reference and FH6 gameplay verification remain pending.
-
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index ed841c0..9652163 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
-@@ -834,9 +834,20 @@
+@@ -829,9 +829,20 @@ static void notify_map_view_of_section( HANDLE handle, void *addr, SIZE_T size,
      SECTION_IMAGE_INFORMATION info;
      NTSTATUS status;
  

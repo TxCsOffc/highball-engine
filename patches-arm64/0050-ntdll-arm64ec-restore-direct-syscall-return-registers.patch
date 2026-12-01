@@ -1,31 +1,8 @@
-Subject: [PATCH] ntdll: use a private frame for direct x64 syscalls on ARM64EC
-
-invoke_arm64ec_syscall treats the guest's stack as a function-call home
-area. Direct SYSCALL instructions may instead have live local values
-there. The helper overwrites them with bookkeeping, and leaves RCX and
-flags from the native function ABI when returning to emulated code.
-
-Build a separate aligned call frame below the guest stack. Generate the
-argument-size table from ALL_SYSCALLS and copy only declared stack
-arguments. Keep the synthetic continuation, original RBP, flags and R11
-in that frame. Return with the guest RSP and stack contents unchanged,
-RCX=continuation and restored flags. Save entry flags separately because
-INT 2E shares the helper without placing flags in R11. The service target,
-number, parameter values and returned status are unchanged.
-
-Standalone checks cover guest-stack canaries, both entry instructions,
-success and error statuses, and nine arithmetic/direction flag patterns.
-The corrected M4 runtime gives SYSCALL245/0 and INT2E218/0 in normal/full
-validation. x64 Wine gives SYSCALL245/0. An inline syscall in an own state
-fixture previously corrupts its caller and exits5; it now returns0 with
-x87/XMM/YMM/MXCSR and flags intact. Direct 3-to-10 argument calls retain
-all expected results. Native Windows reference and FH6 gameplay remain
-unverified.
-
 diff --git a/dlls/ntdll/signal_x86_64.c b/dlls/ntdll/signal_x86_64.c
+index 6d8d364..fd999ec 100644
 --- a/dlls/ntdll/signal_x86_64.c
 +++ b/dlls/ntdll/signal_x86_64.c
-@@ -62,15 +62,46 @@
+@@ -129,15 +129,46 @@ __ASM_GLOBAL_FUNC( relay_call,
   *
   * Helper to call a syscall entry point from x64 code.
   */
