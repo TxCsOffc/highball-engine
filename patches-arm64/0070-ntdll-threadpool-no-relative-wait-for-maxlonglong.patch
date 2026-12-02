@@ -1,0 +1,25 @@
+ntdll: the timer queue thread waits forever, not minus forever
+
+With no relative timer pending the timer queue waited rel_now - MAXLONGLONG, a relative wait of ~29000 years that overflows in the server when its clock is ahead of the performance counter (macOS after sleep), so the timer fired at once and the thread spun with millions of wakes a second. An absolute MAXLONGLONG is kept as is.
+
+Upstream: not sent.
+
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 796338b..f4e48ed 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -1147,7 +1147,13 @@ static void update_timers( ULONGLONG rel_now )
+     if (timerqueue.objcount)
+     {
+         timeout.QuadPart = get_next_timeout( &timerqueue.rel_timers );
+-        if (timeout.QuadPart > rel_now)
++        /* Highball: with no relative timer pending, never: an absolute MAXLONGLONG. rel_now - MAXLONGLONG, a
++         * relative wait of ~29000 years, overflows in the server when its clock is ahead of the performance
++         * counter (on macOS after the Mac slept: mach_continuous_time against mach_absolute_time), which makes
++         * the timer fire at once and this thread spin, millions of wakes a second. */
++        if (timeout.QuadPart == MAXLONGLONG)
++            ;
++        else if (timeout.QuadPart > rel_now)
+             timeout.QuadPart = rel_now - timeout.QuadPart;
+         else
+             timeout.QuadPart = 0;

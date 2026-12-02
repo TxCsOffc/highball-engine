@@ -1,0 +1,98 @@
+gdi32: D3DKMTQueryAdapterInfo with hardware scheduling and a driver store path
+
+D3DKMTQueryAdapterInfo reports hardware GPU scheduling as enabled (KMTQAITYPE_WDDM_2_7_CAPS) and the driver store path as System32 (KMTQAITYPE_QUERYREGISTRY), as on Windows with an NVIDIA driver; NVIDIA Streamline turns DLSS Frame Generation off without them. Everything else goes to win32u.
+
+Upstream: not sent.
+
+diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
+index 56bf0e3..4be1649 100644
+--- a/dlls/gdi32/gdi32.spec
++++ b/dlls/gdi32/gdi32.spec
+@@ -136,7 +136,7 @@
+ @ stdcall D3DKMTOpenSyncObjectFromNtHandle2(ptr) win32u.NtGdiDdDDIOpenSyncObjectFromNtHandle2
+ @ stdcall D3DKMTOpenSyncObjectNtHandleFromName(ptr) win32u.NtGdiDdDDIOpenSyncObjectNtHandleFromName
+ @ stdcall D3DKMTOpenSynchronizationObject(ptr) win32u.NtGdiDdDDIOpenSynchronizationObject
+-@ stdcall D3DKMTQueryAdapterInfo(ptr) win32u.NtGdiDdDDIQueryAdapterInfo
++@ stdcall D3DKMTQueryAdapterInfo(ptr)
+ @ stdcall D3DKMTQueryResourceInfo(ptr) win32u.NtGdiDdDDIQueryResourceInfo
+ @ stdcall D3DKMTQueryResourceInfoFromNtHandle(ptr) win32u.NtGdiDdDDIQueryResourceInfoFromNtHandle
+ @ stdcall D3DKMTQueryStatistics(ptr) win32u.NtGdiDdDDIQueryStatistics
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index 6a13ccd..7d87d7f 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -26,6 +26,7 @@
+ #include "ntuser.h"
+ #include "winreg.h"
+ #include "winnls.h"
++#include "d3dkmdt.h"
+ #include "initguid.h"
+ #include "devguid.h"
+ #include "setupapi.h"
+@@ -905,6 +906,66 @@ NTSTATUS WINAPI D3DKMTSetProcessSchedulingPriorityClass( HANDLE process, INT pri
+     return STATUS_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *           D3DKMTQueryAdapterInfo    (GDI32.@)
++ *
++ * Highball: hardware GPU scheduling reads as enabled, and the driver store path is System32, as on a Windows
++ * system with an NVIDIA driver; NVIDIA's Streamline turns DLSS Frame Generation off without them. Everything else
++ * goes to win32u.
++ */
++NTSTATUS WINAPI D3DKMTQueryAdapterInfo( D3DKMT_QUERYADAPTERINFO *desc )
++{
++    if (desc && desc->hAdapter && desc->pPrivateDriverData && desc->Type == KMTQAITYPE_WDDM_2_7_CAPS)
++    {
++        D3DKMT_WDDM_2_7_CAPS *caps = desc->pPrivateDriverData;
++
++        if (desc->PrivateDriverDataSize < sizeof(*caps)) return STATUS_INVALID_PARAMETER;
++        caps->Value = 0;
++        caps->HwSchSupported = 1;
++        caps->HwSchEnabled = 1;
++        caps->HwSchEnabledByDefault = 1;
++        return STATUS_SUCCESS;
++    }
++    if (desc && desc->hAdapter && desc->pPrivateDriverData && desc->Type == KMTQAITYPE_QUERYREGISTRY)
++    {
++        struct
++        {
++            UINT  QueryType;
++            UINT  QueryFlags;
++            WCHAR ValueName[MAX_PATH];
++            ULONG ValueType;
++            ULONG PhysicalAdapterIndex;
++            ULONG OutputValueSize;
++            UINT  Status;
++            WCHAR OutputString[1];
++        } *info = desc->pPrivateDriverData;
++        WCHAR store[MAX_PATH];
++        UINT len, size, room;
++
++        if (desc->PrivateDriverDataSize < offsetof(typeof(*info), OutputString)) return STATUS_INVALID_PARAMETER;
++        room = desc->PrivateDriverDataSize - offsetof(typeof(*info), OutputString);
++        FIXME( "query registry type %u flags %#x value %s\n", info->QueryType, info->QueryFlags,
++               debugstr_w(info->ValueName) );
++        if (info->QueryType == 2 /* D3DDDI_QUERYREGISTRY_DRIVERSTOREPATH */ &&
++            (len = GetSystemDirectoryW( store, MAX_PATH )) && len < MAX_PATH)
++        {
++            size = (len + 1) * sizeof(WCHAR);
++            info->OutputValueSize = size;
++            if (room < size)
++            {
++                info->Status = 1; /* D3DDDI_QUERYREGISTRY_STATUS_BUFFER_OVERFLOW */
++                return STATUS_SUCCESS;
++            }
++            memcpy( info->OutputString, store, size );
++            info->Status = 0; /* D3DDDI_QUERYREGISTRY_STATUS_SUCCESS */
++            return STATUS_SUCCESS;
++        }
++        info->Status = 2; /* D3DDDI_QUERYREGISTRY_STATUS_FAIL */
++        return STATUS_SUCCESS;
++    }
++    return NtGdiDdDDIQueryAdapterInfo( desc );
++}
++
+ /***********************************************************************
+  *           SetObjectOwner    (GDI32.@)
+  */

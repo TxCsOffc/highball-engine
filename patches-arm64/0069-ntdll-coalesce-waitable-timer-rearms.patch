@@ -1,0 +1,174 @@
+ntdll: coalesce waitable-timer re-arms that only push a pending timer slightly later
+
+Forza Horizon 6 re-arms a waitable timer far ahead on every pass of a wait loop (~50,000 NtSetTimer a second, each a wineserver round trip). A non-periodic re-arm with the same APC is left out when the timer has not fired, is still at least 2 ms away and the new expiry is no earlier and at most min(1 ms, due/16) later. Any other set, a cancel, a close or DUPLICATE_CLOSE_SOURCE drops the cached entry. HB_NO_TIMER_COALESCE=1 turns it off.
+
+Upstream: not sent.
+
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 1215677..1b480dc 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1866,6 +1866,8 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+         return result.dup_handle.status;
+     }
+ 
++    if (options & DUPLICATE_CLOSE_SOURCE) hb_timer_forget( source );
++
+     /* hold fd_cache_mutex to prevent the fd from being added again between the
+      * call to remove_fd_from_cache and close_handle */
+     server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
+@@ -1942,6 +1944,8 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+     if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
+         return STATUS_SUCCESS;
+ 
++    hb_timer_forget( handle );
++
+     /* hold fd_cache_mutex to prevent the fd from being added again between the
+      * call to remove_fd_from_cache and close_handle */
+     server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 0fb7ab4..a0bc679 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2269,13 +2269,89 @@ NTSTATUS WINAPI NtOpenTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_AT
+ /**************************************************************************
+  *		NtSetTimer (NTDLL.@)
+  */
++/* Highball: timer re-arm coalescing.
++ *
++ * Some games re-arm a waitable timer far ahead on every pass of a wait loop
++ * (FH6: ~50,000 NtSetTimer a second, each a wineserver round trip, with the
++ * timer always 16 ms or more ahead). A non-periodic re-arm (relative or
++ * absolute, with the same APC routine and argument if any) is left out when the timer has not fired yet, is still at least 2 ms away,
++ * and the new expiry is no earlier and at most min(1 ms, due / 16) later than the
++ * one the server holds: the timer then fires up to that much early, well within
++ * Windows' own timer granularity for timeouts of 16 ms and more. The cache is
++ * dropped on any other set, a cancel, a close, and a DUPLICATE_CLOSE_SOURCE.
++ * HB_NO_TIMER_COALESCE=1 turns it off. */
++#define HB_TIMER_SLOTS 8
++static struct { HANDLE handle; ULONGLONG expire; PTIMER_APC_ROUTINE callback; void *arg; } hb_timers[HB_TIMER_SLOTS];
++static unsigned int hb_timers_used, hb_timer_next;
++static pthread_mutex_t hb_timer_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++void hb_timer_forget( HANDLE handle )
++{
++    unsigned int i;
++    if (!__atomic_load_n( &hb_timers_used, __ATOMIC_RELAXED )) return;
++    pthread_mutex_lock( &hb_timer_mutex );
++    for (i = 0; i < HB_TIMER_SLOTS; i++)
++        if (hb_timers[i].handle == handle) { hb_timers[i].handle = 0; hb_timers_used--; }
++    pthread_mutex_unlock( &hb_timer_mutex );
++}
++
++static BOOL hb_timer_coalesce_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *e = getenv( "HB_NO_TIMER_COALESCE" );
++        enabled = !(e && atoi( e ));
++    }
++    return enabled;
++}
++
+ NTSTATUS WINAPI NtSetTimer( HANDLE handle, const LARGE_INTEGER *when, PTIMER_APC_ROUTINE callback,
+                             void *arg, BOOLEAN resume, ULONG period, BOOLEAN *state )
+ {
+     unsigned int ret = STATUS_SUCCESS;
++    BOOL coalescible = FALSE;
++    ULONGLONG want = 0;
+ 
+     TRACE( "(%p,%p,%p,%p,%08x,0x%08x,%p)\n", handle, when, callback, arg, resume, period, state );
+ 
++    LONGLONG hb_due = 0;
++    if (!period && !resume && hb_timer_coalesce_enabled())
++    {
++        if (when->QuadPart < 0) hb_due = -when->QuadPart;
++        else
++        {
++            LARGE_INTEGER sys;
++            NtQuerySystemTime( &sys );
++            hb_due = when->QuadPart - sys.QuadPart;
++        }
++    }
++    if (hb_due >= 160000)
++    {
++        const ULONGLONG due = hb_due, now = monotonic_counter();
++        const ULONGLONG tol = min( 10000, due / 16 );
++        unsigned int i;
++
++        coalescible = TRUE;
++        want = now + due;
++        pthread_mutex_lock( &hb_timer_mutex );
++        for (i = 0; i < HB_TIMER_SLOTS; i++)
++        {
++            if (hb_timers[i].handle != handle) continue;
++            if (hb_timers[i].callback == callback && hb_timers[i].arg == arg &&
++                hb_timers[i].expire > now + 20000 && want >= hb_timers[i].expire &&
++                want - hb_timers[i].expire <= tol)
++            {
++                pthread_mutex_unlock( &hb_timer_mutex );
++                if (state) *state = FALSE;
++                return STATUS_SUCCESS;
++            }
++            break;
++        }
++        pthread_mutex_unlock( &hb_timer_mutex );
++    }
++    else hb_timer_forget( handle );
++
+     SERVER_START_REQ( set_timer )
+     {
+         req->handle   = wine_server_obj_handle( handle );
+@@ -2288,6 +2364,32 @@ NTSTATUS WINAPI NtSetTimer( HANDLE handle, const LARGE_INTEGER *when, PTIMER_APC
+     }
+     SERVER_END_REQ;
+ 
++    if (coalescible)
++    {
++        unsigned int i, slot = HB_TIMER_SLOTS;
++        pthread_mutex_lock( &hb_timer_mutex );
++        for (i = 0; i < HB_TIMER_SLOTS; i++)
++            if (hb_timers[i].handle == handle) { slot = i; break; }
++        if (ret != STATUS_SUCCESS)
++        {
++            if (slot < HB_TIMER_SLOTS) { hb_timers[slot].handle = 0; hb_timers_used--; }
++        }
++        else
++        {
++            if (slot == HB_TIMER_SLOTS)
++            {
++                for (i = 0; i < HB_TIMER_SLOTS; i++) if (!hb_timers[i].handle) { slot = i; break; }
++                if (slot == HB_TIMER_SLOTS) { slot = hb_timer_next++ % HB_TIMER_SLOTS; hb_timers_used--; }
++                hb_timers_used++;
++            }
++            hb_timers[slot].handle = handle;
++            hb_timers[slot].expire = want;
++            hb_timers[slot].callback = callback;
++            hb_timers[slot].arg = arg;
++        }
++        pthread_mutex_unlock( &hb_timer_mutex );
++    }
++
+     /* set error but can still succeed */
+     if (resume && ret == STATUS_SUCCESS) return STATUS_TIMER_RESUME_IGNORED;
+     return ret;
+@@ -2303,6 +2405,7 @@ NTSTATUS WINAPI NtCancelTimer( HANDLE handle, BOOLEAN *state )
+ 
+     TRACE( "handle %p, state %p\n", handle, state );
+ 
++    hb_timer_forget( handle );
+     SERVER_START_REQ( cancel_timer )
+     {
+         req->handle = wine_server_obj_handle( handle );
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 3037d7c..e52c00b 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -760,4 +760,6 @@ static inline int is_gdt_sel( WORD sel )
+ 
+ #endif  /* defined(__i386__) || defined(__x86_64__) */
+ 
++extern void hb_timer_forget( HANDLE handle );
++
+ #endif /* __NTDLL_UNIX_PRIVATE_H */

@@ -1,0 +1,99 @@
+winecoreaudio: real-time callbacks wait at most 200 us for the stream lock
+
+The device's I/O thread must not wait for stream->lock while a game thread holds it: a missed deadline makes coreaudiod report a client timeout and drop the whole device cycle, so every app on the device crackles. The callbacks wait at most ~200 us, then skip one cycle (silence, queued frames kept); the count is logged at release.
+
+Upstream: not sent.
+
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index c884507..2e46fdf 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,7 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ #include <os/lock.h>
++#include <mach/mach_time.h>
+ 
+ #undef LoadResource
+ #undef CompareString
+@@ -79,6 +80,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
+ struct coreaudio_stream
+ {
+     os_unfair_lock lock;
++    unsigned int rt_skipped; /* Highball: real-time cycles skipped because a Wine thread held the lock */
+     AudioComponentInstance unit;
+     AudioComponentInstance mixer_unit;
+     AudioConverterRef converter;
+@@ -437,6 +439,37 @@ static void convert_to_canonical(const struct coreaudio_stream *stream, const BY
+     }
+ }
+ 
++/* Highball: the device's I/O thread runs the render and capture callbacks in real time. It must not wait for
++ * stream->lock while a game thread holds it (that thread may be preempted, or suspended by Wine or the emulator):
++ * when the callback misses its deadline coreaudiod reports a client timeout and drops the whole device cycle, so
++ * every app on the device crackles and hisses, more often the longer a game runs. The callback waits at most
++ * about 200 us; if the lock is still held, this stream skips one cycle (silence, its queued frames kept). */
++static uint64_t rt_wait_ticks;
++
++static BOOL rt_lock(struct coreaudio_stream *stream)
++{
++    uint64_t start = 0;
++    unsigned int i;
++
++    if(!rt_wait_ticks){
++        mach_timebase_info_data_t tb;
++        mach_timebase_info(&tb);
++        rt_wait_ticks = 200000ull * tb.denom / tb.numer;
++    }
++    for(i = 0;; i++){
++        if(os_unfair_lock_trylock(&stream->lock))
++            return TRUE;
++        if((i & 31) == 31){
++            uint64_t now = mach_absolute_time();
++            if(!start)
++                start = now;
++            else if(now - start > rt_wait_ticks)
++                return FALSE;
++        }
++        __asm__ __volatile__("yield");
++    }
++}
++
+ /* CA is pulling data from us */
+ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+         const AudioTimeStamp *ts, UInt32 bus, UInt32 nframes,
+@@ -445,7 +478,11 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+     struct coreaudio_stream *stream = user;
+     UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, chunk_frames, lcl_offs_bytes;
+ 
+-    os_unfair_lock_lock(&stream->lock);
++    if(!rt_lock(stream)){
++        __atomic_add_fetch(&stream->rt_skipped, 1, __ATOMIC_RELAXED);
++        ca_silence_buffer(data, stream, 0, nframes);
++        return noErr;
++    }
+ 
+     if(stream->playing){
+         lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
+@@ -511,7 +548,10 @@ static OSStatus ca_capture_cb(void *user, AudioUnitRenderActionFlags *flags,
+     OSStatus sc;
+     UINT32 cap_wri_offs_frames;
+ 
+-    os_unfair_lock_lock(&stream->lock);
++    if(!rt_lock(stream)){
++        __atomic_add_fetch(&stream->rt_skipped, 1, __ATOMIC_RELAXED);
++        return noErr;
++    }
+ 
+     cap_wri_offs_frames = (stream->cap_offs_frames + stream->cap_held_frames) % stream->cap_bufsize_frames;
+ 
+@@ -1422,6 +1462,9 @@ static NTSTATUS unix_release_stream( void *args )
+         NtClose(stream->timer_thread);
+     }
+ 
++    if(stream->rt_skipped)
++        WARN("real-time callback skipped %u cycles while the stream lock was held\n", stream->rt_skipped);
++
+     if(stream->unit){
+         AudioOutputUnitStop(stream->unit);
+         AudioComponentInstanceDispose(stream->unit);

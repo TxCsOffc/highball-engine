@@ -1,0 +1,32 @@
+server: do not assert when TCP sockets change state during a table query
+
+get_tcp_connections counts the matching sockets and walks them again to fill the reply; a socket's state can change in between, and one more match hit assert(info->count) and took wineserver down at Steam start. The extra ones are left out, and when fewer match the unfilled entries are cleared.
+
+Upstream: not sent.
+
+diff --git a/server/sock.c b/server/sock.c
+index 55a8dea..0e658e0 100644
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -4373,7 +4373,10 @@ static int enum_tcp_connections( struct process *process, struct object *obj, vo
+         return 0;
+     }
+ 
+-    assert( info->count );
++    /* Highball: a socket can change state between the counting pass and this one, so more
++     * sockets can match now than there is room for; the extra ones are left out */
++    if (!info->count)
++        return 0;
+     conn = info->conn++;
+     memset( conn, 0, sizeof(*conn) );
+ 
+@@ -4427,6 +4430,9 @@ DECL_HANDLER(get_tcp_connections)
+     {
+         info.conn = conn;
+         enum_handles_of_type( &sock_ops, enum_tcp_connections, &info );
++        /* fewer can match as well: report only the entries that were filled in */
++        reply->count -= info.count;
++        memset( info.conn, 0, info.count * sizeof(*conn) );
+     }
+ }
+ 

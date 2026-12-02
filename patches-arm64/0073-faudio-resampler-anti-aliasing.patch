@@ -1,0 +1,250 @@
+faudio: anti-aliased resampling (HB_FAUDIO_AA)
+
+FAudio's resampler (HB_FAUDIO_AA), as in engine r5's xaudio2.
+
+Upstream: not sent.
+
+diff --git a/libs/faudio/src/FAudio.c b/libs/faudio/src/FAudio.c
+index e5f7942..8b8f7b6 100644
+--- a/libs/faudio/src/FAudio.c
++++ b/libs/faudio/src/FAudio.c
+@@ -1,3 +1,4 @@
++#include <stdio.h>
+ /* FAudio - XAudio Reimplementation for FNA
+  *
+  * Copyright (c) 2011-2024 Ethan Lee, Luigi Auriemma, and the MonoGame Team
+@@ -2873,6 +2874,14 @@ uint32_t FAudioSourceVoice_SubmitSourceBuffer(
+ 	array_reserve(voice->audio, (void **)&voice->src.queued_buffers, &voice->src.queued_buffers_capacity,
+ 		voice->src.queued_buffer_count + 1, sizeof(*voice->src.queued_buffers));
+ 
++	if (voice->src.hb_dry_since && !voice->src.queued_buffer_count)
++	{
++		/* Highball diagnostics: a started voice that played nothing for a while */
++		uint32_t dry = FAudio_timems() - voice->src.hb_dry_since;
++		if (dry > 500 && voice->src.active)
++			fprintf(stderr, "HB FAudio: voice %p was started but had no buffer for %u ms\n", (void *)voice, dry);
++	}
++	voice->src.hb_dry_since = 0;
+ 	entry = &voice->src.queued_buffers[voice->src.queued_buffer_count++];
+ 	FAudio_memset(entry, 0, sizeof(*entry));
+ 	FAudio_memcpy(&entry->buffer, pBuffer, sizeof(FAudioBuffer));
+diff --git a/libs/faudio/src/FAudio_internal.c b/libs/faudio/src/FAudio_internal.c
+index 94c443e..6a85cf1 100644
+--- a/libs/faudio/src/FAudio_internal.c
++++ b/libs/faudio/src/FAudio_internal.c
+@@ -546,6 +546,8 @@ static void end_buffer(FAudioSourceVoice *voice)
+ 	FAudio_memmove(&voice->src.queued_buffers[0], &voice->src.queued_buffers[1],
+ 		(voice->src.queued_buffer_count - 1) * sizeof(*voice->src.queued_buffers));
+ 	--voice->src.queued_buffer_count;
++	if (!voice->src.queued_buffer_count && !eos)
++		voice->src.hb_dry_since = FAudio_timems() | 1;
+ 
+ 	if (voice->src.queued_buffer_count)
+ 		voice->src.curBufferOffset = voice->src.queued_buffers[0].buffer.PlayBegin;
+@@ -928,6 +930,81 @@ static void resize_resampled_audio_buffer(FAudio *audio, uint32_t samples)
+        LOG_FUNC_EXIT(audio)
+ }
+ 
++/* Linear interpolation of a source sped up past the output rate (a higher
++ * frequency ratio, or a source rate above the output rate) folds everything
++ * above the output Nyquist frequency back down: an engine sample pitched up
++ * with the revs grows a whine that rises with the throttle. XAudio2's own
++ * sample rate converter filters first; do the same with a 4th order
++ * Butterworth low-pass at 0.45 of the output rate, in source samples, on the
++ * decoded audio. The two lookahead samples are filtered with a copy of the
++ * state, since they are decoded again next pass. HB_FAUDIO_AA=0 turns it off. */
++static void FAudio_INTERNAL_AntiAlias(FAudioSourceVoice *voice, uint64_t samples)
++{
++	static int enabled = -1;
++	const uint32_t channels = voice->src.format->nChannels;
++	float *data = voice->audio->decoded_audio;
++	float z[MAX_CHANNELS][2][2];
++	uint64_t i;
++	uint32_t c, s;
++
++	if (enabled < 0)
++	{
++		const char *env = FAudio_getenv("HB_FAUDIO_AA");
++		enabled = !(env && env[0] == '0');
++	}
++	if (!enabled || samples == 0 || channels > MAX_CHANNELS)
++		return;
++	if (voice->src.resampleStep <= FIXED_ONE)
++	{
++		if (voice->src.aa_step)
++		{
++			voice->src.aa_step = 0;
++			FAudio_memset(voice->src.aa_z, 0, sizeof(voice->src.aa_z));
++		}
++		return;
++	}
++	if (voice->src.aa_step != voice->src.resampleStep)
++	{
++		static const double q[2] = { 0.54119610, 1.30656296 };
++		const double ratio = (double) voice->src.resampleStep / (double) FIXED_ONE;
++		const double w0 = 2.0 * 3.14159265358979323846 * (0.45 / ratio);
++		const double cw = FAudio_cos(w0), sw = FAudio_sin(w0);
++
++		for (s = 0; s < 2; s += 1)
++		{
++			const double alpha = sw / (2.0 * q[s]);
++			const double a0 = 1.0 + alpha;
++			voice->src.aa_coef[s][0] = (float) (((1.0 - cw) / 2.0) / a0);
++			voice->src.aa_coef[s][1] = (float) ((1.0 - cw) / a0);
++			voice->src.aa_coef[s][2] = (float) (((1.0 - cw) / 2.0) / a0);
++			voice->src.aa_coef[s][3] = (float) ((-2.0 * cw) / a0);
++			voice->src.aa_coef[s][4] = (float) ((1.0 - alpha) / a0);
++		}
++		voice->src.aa_step = voice->src.resampleStep;
++	}
++
++	for (i = 0; i < samples + EXTRA_DECODE_PADDING; i += 1)
++	{
++		float (*state)[2][2] = (i < samples) ? voice->src.aa_z : z;
++		if (i == samples)
++			FAudio_memcpy(z, voice->src.aa_z, sizeof(z));
++		for (c = 0; c < channels; c += 1)
++		{
++			float x = data[i * channels + c];
++			for (s = 0; s < 2; s += 1)
++			{
++				const float *k = voice->src.aa_coef[s];
++				float *zz = state[c][s];
++				const float y = k[0] * x + zz[0];
++				zz[0] = k[1] * x - k[3] * y + zz[1];
++				zz[1] = k[2] * x - k[4] * y;
++				x = y;
++			}
++			data[i * channels + c] = x;
++		}
++	}
++}
++
+ static void FAudio_INTERNAL_MixSource(FAudioSourceVoice *voice)
+ {
+ 	int32_t prev_sample_count = voice->src.totalSamples;
+@@ -1081,6 +1158,7 @@ static void FAudio_INTERNAL_MixSource(FAudioSourceVoice *voice)
+ 
+ 	/* Decode... */
+ 	FAudio_INTERNAL_DecodeBuffers(voice, &toDecode);
++	FAudio_INTERNAL_AntiAlias(voice, toDecode);
+ 
+ 	/* Okay, we're done messing with client data */
+ 	if (	voice->src.callback != NULL &&
+@@ -1117,6 +1195,7 @@ static void FAudio_INTERNAL_MixSource(FAudioSourceVoice *voice)
+ 			voice->src.totalSamples = 0;
+ 			voice->src.resampleOffset = 0;
+ 			FAudio_memset(voice->src.resample_taps, 0, sizeof(voice->src.resample_taps));
++			FAudio_memset(voice->src.aa_z, 0, sizeof(voice->src.aa_z));
+ 			voice->src.eos = false;
+ 		}
+ 
+@@ -1552,6 +1631,7 @@ static void FAUDIOCALL FAudio_INTERNAL_GenerateOutput(FAudio *audio, float *outp
+ 
+ 	/* Apply any committed changes */
+ 	FAudio_OPERATIONSET_Execute(audio);
++	FAudio_OPERATIONSET_ReportStale(audio);
+ 
+ 	/* ProcessingPassStart callbacks */
+ 	FAudio_PlatformLockMutex(audio->callbackLock);
+diff --git a/libs/faudio/src/FAudio_internal.h b/libs/faudio/src/FAudio_internal.h
+index 0bd70b4..5d5f9ae 100644
+--- a/libs/faudio/src/FAudio_internal.h
++++ b/libs/faudio/src/FAudio_internal.h
+@@ -345,6 +345,7 @@ typedef struct FAudio_OPERATIONSET_Operation FAudio_OPERATIONSET_Operation;
+ void FAudio_OPERATIONSET_Commit(FAudio *audio, uint32_t OperationSet);
+ void FAudio_OPERATIONSET_CommitAll(FAudio *audio);
+ void FAudio_OPERATIONSET_Execute(FAudio *audio);
++void FAudio_OPERATIONSET_ReportStale(FAudio *audio);
+ 
+ void FAudio_OPERATIONSET_ClearAll(FAudio *audio);
+ void FAudio_OPERATIONSET_ClearAllForVoice(FAudioVoice *voice);
+@@ -517,6 +518,12 @@ struct FAudioVoice
+ 			uint32_t curBufferOffset;
+ 			float resample_taps[2][MAX_CHANNELS];
+ 
++			/* Anti-aliasing low-pass before a resample that speeds the
++			 * source up (two biquads, Butterworth, per channel) */
++			uint64_t aa_step;
++			float aa_coef[2][5];
++			float aa_z[MAX_CHANNELS][2][2];
++
+ 			/* WMA decoding */
+ #ifdef HAVE_WMADEC
+ 			struct FAudioWMADEC *wmadec;
+@@ -539,6 +546,7 @@ struct FAudioVoice
+ 			/* Dynamic */
+ 			uint8_t active;
+ 			bool eos;
++			uint32_t hb_dry_since; /* FAudio_timems() when a started voice ran out of buffers, 0 otherwise */
+ 			float freqRatio;
+ 			uint64_t totalSamples;
+ 
+diff --git a/libs/faudio/src/FAudio_operationset.c b/libs/faudio/src/FAudio_operationset.c
+index b5cae52..31c3673 100644
+--- a/libs/faudio/src/FAudio_operationset.c
++++ b/libs/faudio/src/FAudio_operationset.c
+@@ -1,3 +1,4 @@
++#include <stdio.h>
+ /* FAudio - XAudio Reimplementation for FNA
+  *
+  * Copyright (c) 2011-2024 Ethan Lee, Luigi Auriemma, and the MonoGame Team
+@@ -51,6 +52,8 @@ struct FAudio_OPERATIONSET_Operation
+ 	FAudio_OPERATIONSET_Type Type;
+ 	uint32_t OperationSet;
+ 	FAudioVoice *Voice;
++	uint32_t hb_queued_at; /* Highball diagnostics */
++	uint8_t hb_reported;
+ 
+ 	union
+ 	{
+@@ -323,6 +326,9 @@ void FAudio_OPERATIONSET_Commit(FAudio *audio, uint32_t OperationSet)
+ 				prev->next = next;
+ 			}
+ 
++			if (op->hb_reported)
++				fprintf(stderr, "HB FAudio: operation %d of voice %p (set %u) committed after %u ms\n",
++					op->Type, (void *)op->Voice, op->OperationSet, FAudio_timems() - op->hb_queued_at);
+ 			*committed_end = op;
+ 			op->next = NULL;
+ 			committed_end = &op->next;
+@@ -359,6 +365,30 @@ void FAudio_OPERATIONSET_Execute(FAudio *audio)
+ 	LOG_MUTEX_UNLOCK(audio, audio->operationLock)
+ }
+ 
++/* Highball diagnostics: operations still waiting for CommitChanges after 300 ms */
++void FAudio_OPERATIONSET_ReportStale(FAudio *audio)
++{
++	static uint32_t last_check;
++	FAudio_OPERATIONSET_Operation *op;
++	uint32_t now = FAudio_timems();
++
++	if (now - last_check < 100)
++		return;
++	last_check = now;
++
++	FAudio_PlatformLockMutex(audio->operationLock);
++	for (op = audio->queuedOperations; op != NULL; op = op->next)
++	{
++		if (!op->hb_reported && now - op->hb_queued_at > 300)
++		{
++			op->hb_reported = 1;
++			fprintf(stderr, "HB FAudio: operation %d of voice %p (set %u) waiting %u ms for CommitChanges\n",
++				op->Type, (void *)op->Voice, op->OperationSet, now - op->hb_queued_at);
++		}
++	}
++	FAudio_PlatformUnlockMutex(audio->operationLock);
++}
++
+ /* OperationSet Compilation */
+ 
+ static inline FAudio_OPERATIONSET_Operation* QueueOperation(
+@@ -374,6 +404,8 @@ static inline FAudio_OPERATIONSET_Operation* QueueOperation(
+ 	newop->Type = type;
+ 	newop->Voice = voice;
+ 	newop->OperationSet = operationSet;
++	newop->hb_queued_at = FAudio_timems();
++	newop->hb_reported = 0;
+ 	newop->next = NULL;
+ 
+ 	if (voice->audio->queuedOperations == NULL)

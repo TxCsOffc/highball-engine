@@ -1,0 +1,88 @@
+msync: the shm page table never moves; mach_vm_map starts from 0
+
+Both wineserver threads (main and mach message pump) call get_shm, and on the client get_shm reads the table without the lock while get_shm_slow could realloc it: a reader indexed the freed array. The table is now allocated once for every 28-bit index (2 MB of address space, touched only where pages are used) and never grows. get_shm in the server also starts mach_vm_map's VM_FLAGS_ANYWHERE search at 0: with stack garbage there Wine 11.23 got KERN_NO_SPACE and wineserver crashed in memset ("msync: error: mach_vm_map failed with 3").
+
+Upstream: not sent.
+
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+index ae46bf3..c498977 100644
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -520,12 +520,8 @@ static void *get_shm_slow( unsigned int idx )
+ 
+     if (entry >= shm_addrs_size)
+     {
+-        int new_size = max(shm_addrs_size * 2, entry + 1);
+-
+-        if (!(shm_addrs = realloc( shm_addrs, new_size * sizeof(shm_addrs[0]) )))
+-            ERR("Failed to grow shm_addrs array to size %d.\n", shm_addrs_size);
+-        memset( shm_addrs + shm_addrs_size, 0, (new_size - shm_addrs_size) * sizeof(shm_addrs[0]) );
+-        shm_addrs_size = new_size;
++        ERR("shm index %u out of range.\n", idx);
++        abort();
+     }
+ 
+     if (!shm_addrs[entry])
+@@ -615,8 +611,16 @@ void msync_init(void)
+ 
+     pagesize = (long)vm_kernel_page_size;
+ 
+-    shm_addrs = calloc( 128, sizeof(shm_addrs[0]) );
+-    shm_addrs_size = 128;
++    /* Highball: allocated once for every 28-bit index and never moved, since
++     * get_shm reads it without the lock (a realloc in get_shm_slow let a reader
++     * on another thread index the freed array). */
++    shm_addrs_size = (int)((((size_t)1 << 28) * 16) / pagesize + 1);
++    shm_addrs = calloc( shm_addrs_size, sizeof(shm_addrs[0]) );
++    if (!shm_addrs)
++    {
++        ERR("Failed to allocate the shm page table.\n");
++        abort();
++    }
+ 
+     /* Bootstrap mach wineserver communication */
+ 
+diff --git a/server/msync.c b/server/msync.c
+index eecf9b3..eecb27c 100644
+--- a/server/msync.c
++++ b/server/msync.c
+@@ -580,8 +580,13 @@ void msync_init_shm(void)
+ 
+     pagesize = (long)vm_kernel_page_size;
+ 
+-    shm_addrs = calloc( 128, sizeof(shm_addrs[0]) );
+-    shm_addrs_size = 128;
++    /* Highball: the page table is allocated once for every 28-bit index and
++     * never moves: the main thread and the message thread both read it
++     * (get_shm), and a realloc racing with the other thread crashed the server
++     * in memset. 2 MB of address space, touched only where pages are used. */
++    shm_addrs_size = (int)((((size_t)1 << 28) * 16) / pagesize + 1);
++    shm_addrs = calloc( shm_addrs_size, sizeof(shm_addrs[0]) );
++    if (!shm_addrs) fatal_error( "msync: could not allocate the shm page table\n" );
+ 
+     kr = mach_vm_map( mach_task_self(), (mach_vm_address_t *)&shm_tid_map, shm_tid_size, 0, VM_FLAGS_ANYWHERE,
+                       MACH_PORT_NULL, 0, FALSE, VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_SHARE );
+@@ -671,20 +676,14 @@ static void *get_shm( unsigned int idx )
+ 
+     if (entry >= shm_addrs_size)
+     {
+-        int new_size = max(shm_addrs_size * 2, entry + 1);
+-
+-        if (!(shm_addrs = realloc( shm_addrs, new_size * sizeof(shm_addrs[0]) )))
+-            fprintf( stderr, "msync: couldn't expand shm_addrs array to size %d\n", entry + 1 );
+-
+-        memset( shm_addrs + shm_addrs_size, 0, (new_size - shm_addrs_size) * sizeof(shm_addrs[0]) );
+-
+-        shm_addrs_size = new_size;
++        fprintf( stderr, "msync: shm index %u out of range\n", idx );
++        abort();
+     }
+ 
+     if (!shm_addrs[entry])
+     {
+         kern_return_t kr;
+-        mach_vm_address_t address;
++        mach_vm_address_t address = 0; /* Highball: VM_FLAGS_ANYWHERE searches from here; stack garbage gave KERN_NO_SPACE */
+ 
+         kr = mach_vm_map( mach_task_self(), (mach_vm_address_t *)&address, (mach_vm_size_t)pagesize, 0, VM_FLAGS_ANYWHERE,
+                           MACH_PORT_NULL, 0, FALSE, VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_SHARE );

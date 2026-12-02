@@ -1,0 +1,31 @@
+server: below-normal threads keep the normal QoS tiers on macOS
+
+Games mark busy worker threads below normal; on Windows that only orders them behind normal threads, but utility QoS lets macOS run them on slower cores at lower clocks. They keep the normal tiers; HB_WINE_UTILITY_QOS=1 restores utility.
+
+Upstream: not sent.
+
+diff --git a/server/thread.c b/server/thread.c
+index d1395ae..8438b3d 100644
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -273,9 +273,17 @@ static void apply_thread_priority( struct thread *thread )
+         latency_qos = LATENCY_QOS_TIER_3;
+         break;
+     case THREAD_PRIORITY_BELOW_NORMAL: /* THREAD_QOS_UTILITY */
+-        throughput_qos = THROUGHPUT_QOS_TIER_2;
+-        latency_qos = LATENCY_QOS_TIER_3;
+-        break;
++        /* Highball: games mark busy worker threads below normal; on Windows that only orders them behind
++         * normal threads, but utility QoS lets macOS run them on slower cores at lower clocks. Keep them
++         * at the normal tiers (their lower importance still orders them); HB_WINE_UTILITY_QOS=1 restores
++         * utility. */
++        if (getenv( "HB_WINE_UTILITY_QOS" ))
++        {
++            throughput_qos = THROUGHPUT_QOS_TIER_2;
++            latency_qos = LATENCY_QOS_TIER_3;
++            break;
++        }
++        /* fall through */
+     case THREAD_PRIORITY_NORMAL: /* THREAD_QOS_LEGACY */
+     case THREAD_PRIORITY_ABOVE_NORMAL: /* THREAD_QOS_USER_INITIATED */
+         throughput_qos = THROUGHPUT_QOS_TIER_1;
