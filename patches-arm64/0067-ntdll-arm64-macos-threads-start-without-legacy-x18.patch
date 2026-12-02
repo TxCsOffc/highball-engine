@@ -1,0 +1,19 @@
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index 5cf3003..02d019d 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -2076,6 +2076,14 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
+     I386_CONTEXT *i386_context;
+     ARM_CONTEXT *arm_context;
+ 
++#ifdef __APPLE__
++    /* Highball: a loader linked against an SDK older than macOS 26.5 (Highball's signed one, minos and sdk 11.0)
++     * gets the legacy x18 behaviour, where every thread starts with the custom x18 ABI enabled. Wine expects it
++     * disabled in Unix code and enables it on the way to PE code, and enabling it twice aborts the process
++     * (os_set_custom_x18_abi_enabled), so a thread starts in the state Wine expects. */
++    if (os_custom_x18_abi_enabled()) os_set_custom_x18_abi_enabled( false );
++#endif
++
+     context.X0  = (DWORD64)entry;
+     context.X1  = (DWORD64)arg;
+     context.X18 = (DWORD64)teb;
