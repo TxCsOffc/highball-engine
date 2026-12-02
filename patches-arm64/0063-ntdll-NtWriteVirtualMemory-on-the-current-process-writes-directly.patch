@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index b187a6a..efaf3c3 100644
+index 3e94208..b7d56c7 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -640,7 +640,7 @@ DEFINE_SYSCALL(NtWorkerFactoryWorkerReady, (HANDLE handle))
@@ -57,10 +57,10 @@ index b187a6a..efaf3c3 100644
   * the program set itself, as on Windows, where no such step exists */
  NTSTATUS SYSCALL_API NtQueryVirtualMemory( HANDLE process, LPCVOID addr, MEMORY_INFORMATION_CLASS info_class,
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index e1b967d..4d4922f 100644
+index f1b9a93..9964eec 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -7013,7 +7013,22 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
+@@ -7012,7 +7012,22 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
  {
      unsigned int status;
  

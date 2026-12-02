@@ -12,13 +12,13 @@ index bd42e28..1105545 100644
  	lzexpand.c \
 diff --git a/dlls/kernel32/import_thunks_x64.c b/dlls/kernel32/import_thunks_x64.c
 new file mode 100644
-index 0000000..27d411c
+index 0000000..66f119d
 --- /dev/null
 +++ b/dlls/kernel32/import_thunks_x64.c
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,817 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/* x64 entry points for kernel32's ARM64EC imported exports.
-+ * Selected from Wine 11.18 kernel32.spec by winebuild for ARM64EC.
++ * Selected from Wine 11.23 kernel32.spec by winebuild for ARM64EC.
 + * Regenerate this list if that spec's imported exports change. */
 +#if 0
 +#pragma makedep arm64ec_x64
@@ -454,6 +454,7 @@ index 0000000..27d411c
 +IMPORT_ENTRY(IsDBCSLeadByte)
 +IMPORT_ENTRY(IsDBCSLeadByteEx)
 +IMPORT_ENTRY(IsDebuggerPresent)
++IMPORT_ENTRY(IsEnclaveTypeSupported)
 +IMPORT_ENTRY(IsNLSDefinedString)
 +IMPORT_ENTRY(IsNormalizedString)
 +IMPORT_ENTRY(IsProcessInJob)
@@ -744,6 +745,7 @@ index 0000000..27d411c
 +IMPORT_ENTRY(SwitchToThread)
 +IMPORT_ENTRY(SystemTimeToFileTime)
 +IMPORT_ENTRY(SystemTimeToTzSpecificLocalTime)
++IMPORT_ENTRY(SystemTimeToTzSpecificLocalTimeEx)
 +IMPORT_ENTRY(TerminateProcess)
 +IMPORT_ENTRY(TerminateThread)
 +IMPORT_ENTRY(TlsAlloc)
@@ -756,6 +758,7 @@ index 0000000..27d411c
 +IMPORT_ENTRY(TransmitCommChar)
 +IMPORT_ENTRY(TrySubmitThreadpoolCallback)
 +IMPORT_ENTRY(TzSpecificLocalTimeToSystemTime)
++IMPORT_ENTRY(TzSpecificLocalTimeToSystemTimeEx)
 +IMPORT_ENTRY(UnhandledExceptionFilter)
 +IMPORT_ENTRY(UnlockFile)
 +IMPORT_ENTRY(UnlockFileEx)

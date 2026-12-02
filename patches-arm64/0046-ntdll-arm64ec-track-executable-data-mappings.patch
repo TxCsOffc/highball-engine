@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index ed841c0..9652163 100644
+index c97a1ad..591796f 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -829,9 +829,20 @@ static void notify_map_view_of_section( HANDLE handle, void *addr, SIZE_T size,

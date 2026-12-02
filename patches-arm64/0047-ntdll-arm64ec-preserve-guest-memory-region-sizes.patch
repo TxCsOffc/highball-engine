@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index 9652163..88c4562 100644
+index 591796f..4a0b62a 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -74,6 +74,7 @@ static void     (WINAPI *pKeepX64DebugRegisters)(CONTEXT*);

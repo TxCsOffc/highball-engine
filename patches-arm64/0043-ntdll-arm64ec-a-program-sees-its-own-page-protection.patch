@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index 638bf61..ed841c0 100644
+index d6eba3e..c97a1ad 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -73,6 +73,7 @@ static void     (WINAPI *pGetX87State)(XMM_SAVE_AREA32*);

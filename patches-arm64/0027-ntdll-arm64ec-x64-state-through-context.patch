@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index bde0a44..404463b 100644
+index bde0a44..f49a370 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -47,6 +47,8 @@ struct xcontext
@@ -96,16 +96,7 @@ index bde0a44..404463b 100644
      return syscall_NtSetContextThread( handle, &arm_ctx );
  }
  
-@@ -1349,6 +1385,8 @@ static void dispatch_syscall( ARM64_NT_CONTEXT *context )
- 
- static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD *rec, struct xcontext *context, ARM64_NT_CONTEXT *arm_ctx )
- {
-+    ARM64EC_NT_CONTEXT *context = &xcontext->context;
-+
-     if (rec->ExceptionCode == STATUS_EMULATION_SYSCALL) dispatch_syscall( arm_ctx );
-     init_xcontext( context, arm_ctx );
-     if (pResetToConsistentState) pResetToConsistentState( rec, &context->c.AMD64_Context, arm_ctx );
-@@ -1473,12 +1511,21 @@ static void __attribute__((used)) unwind_entry_thunk( CONTEXT *context )
+@@ -1473,12 +1509,21 @@ static void __attribute__((used)) unwind_entry_thunk( CONTEXT *context )
  /* capture context information; helper for RtlCaptureContext */
  static void __attribute__((used)) capture_context( CONTEXT *context, UINT cpsr, UINT fpcr, UINT fpsr )
  {
@@ -128,7 +119,7 @@ index bde0a44..404463b 100644
      unwind_entry_thunk( context );
  }
  
-@@ -1537,6 +1584,12 @@ static int __attribute__((used)) do_setjmpex( _JUMP_BUFFER *buf, UINT fpcr, UINT
+@@ -1537,6 +1582,12 @@ static int __attribute__((used)) do_setjmpex( _JUMP_BUFFER *buf, UINT fpcr, UINT
  
      buf->MxCsr = fpcsr_to_mxcsr( fpcr, fpsr );
      buf->FpCsr = 0x27f;

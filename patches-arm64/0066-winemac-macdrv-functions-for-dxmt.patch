@@ -34,10 +34,10 @@ index 5b1e8bc..c472a1d 100644
  extern WineMetalSwapChain_id macdrv_create_view_swapchain(WineContentView *view);
  extern WineMetalSwapChain_id macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds, CGRect frame);
 diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
-index e53c660..58ad0ad 100644
+index e53c660..486aa3b 100644
 --- a/dlls/winemac.drv/window.c
 +++ b/dlls/winemac.drv/window.c
-@@ -2237,3 +2237,81 @@ void init_win_context(void)
+@@ -2237,3 +2237,87 @@ void init_win_context(void)
      pthread_mutex_init(&win_data_mutex, &attr);
      pthread_mutexattr_destroy(&attr);
  }
@@ -98,20 +98,26 @@ index e53c660..58ad0ad 100644
 +    struct dxmt_win_data *(*get_win_data)(HWND hwnd);
 +    void (*release_win_data)(struct dxmt_win_data *data);
 +    WineWindow *(*macdrv_get_cocoa_window)(HWND hwnd, BOOL require_on_screen);
-+    id_MTLDevice (*macdrv_create_metal_device)(void);
-+    void (*macdrv_release_metal_device)(id_MTLDevice d);
-+    WineMetalView *(*macdrv_view_create_metal_view)(WineContentView *v, id_MTLDevice d);
++    MTLDevice_id (*macdrv_create_metal_device)(void);
++    void (*macdrv_release_metal_device)(MTLDevice_id d);
++    WineMetalView *(*macdrv_view_create_metal_view)(WineContentView *v, MTLDevice_id d);
 +    CAMetalLayer *(*macdrv_view_get_metal_layer)(WineMetalView *v);
 +    void (*macdrv_view_release_metal_view)(WineMetalView *v);
 +    void (*on_main_thread)(void *block);
 +};
++
++/* DXMT's table passes a BOOL; Wine 11.23 takes a bool here. */
++static WineWindow *dxmt_get_cocoa_window(HWND hwnd, BOOL require_on_screen)
++{
++    return macdrv_get_cocoa_window(hwnd, require_on_screen != 0);
++}
 +
 +__attribute__((visibility("default"))) struct macdrv_functions_t macdrv_functions =
 +{
 +    NULL,
 +    dxmt_get_win_data,
 +    dxmt_release_win_data,
-+    macdrv_get_cocoa_window,
++    dxmt_get_cocoa_window,
 +    macdrv_create_metal_device,
 +    macdrv_release_metal_device,
 +    macdrv_view_create_metal_view,

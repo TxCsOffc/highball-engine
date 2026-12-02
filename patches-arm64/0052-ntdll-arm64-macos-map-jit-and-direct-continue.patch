@@ -108,7 +108,7 @@ index 23e2263..63c83c0 100644
      {
          const THREAD_NAME_INFORMATION *info = data;
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index fbd0aa0..7b4c6b4 100644
+index bea24c7..08dc5f0 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -294,6 +294,50 @@ static inline BOOL is_write_exec_fault( const void *addr, BYTE vprot )
@@ -180,7 +180,7 @@ index fbd0aa0..7b4c6b4 100644
      if (write_exec_disallowed && (unix_prot & PROT_WRITE))
          return mprotect( base, size, unix_prot & ~PROT_EXEC );
  
-@@ -4621,6 +4676,21 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -4620,6 +4675,21 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
      mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
      vprot = get_host_page_vprot( page );
  
@@ -202,7 +202,7 @@ index fbd0aa0..7b4c6b4 100644
  #if defined(__APPLE__) && defined(__x86_64__)
      /* Rosetta on Apple Silicon misreports certain write faults as read faults. */
      if (err == EXCEPTION_READ_FAULT && (get_unix_prot( vprot ) & PROT_READ))
-@@ -5142,8 +5212,20 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+@@ -5141,8 +5211,20 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
  
              if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
              else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
